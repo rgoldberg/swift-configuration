@@ -274,6 +274,7 @@ The library includes comprehensive built-in provider support:
 - Directory of files: ``DirectoryFilesProvider``
 - In-memory: ``InMemoryProvider`` and ``MutableInMemoryProvider``
 - Key transforming: ``KeyMappingProvider``
+- Key cascading: ``CascadingProvider``
 
 ##### Community providers
 
@@ -444,6 +445,7 @@ Any package can implement a ``ConfigProvider``, making the ecosystem extensible 
 - ``InMemoryProvider``
 - ``MutableInMemoryProvider``
 - ``KeyMappingProvider``
+- ``CascadingProvider``
 
 ### Creating a custom provider
 - <doc:Implementing-a-provider>

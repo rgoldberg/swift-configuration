@@ -55,4 +55,28 @@ struct ConfigProviderOperatorTests {
         #expect(result2.value == nil)
         #expect(result2.encodedKey == "not-foo")
     }
+
+    @available(Configuration 1.0, *)
+    @Test func ignoringCascadeScopeFloor() throws {
+        let upstream = InMemoryProvider(values: [
+            AbsoluteConfigKey(["foo"]): "bar",
+            AbsoluteConfigKey(["baz"], context: ["environment": "production"]): "qux",
+        ])
+        let floorContext: [String: ConfigContextValue] = [CascadingProvider.scopeFloorContextKey: 1]
+
+        // The in-memory provider only matches a key with the same context, so the floor hides its value.
+        let flooredKey = AbsoluteConfigKey(["foo"], context: floorContext)
+        #expect(try upstream.value(forKey: flooredKey, type: .string).value == nil)
+
+        let ignoring = upstream.ignoringCascadeScopeFloor()
+        #expect(try ignoring.value(forKey: flooredKey, type: .string).value?.content.asString == "bar")
+        #expect(try ignoring.value(forKey: ["foo"], type: .string).value?.content.asString == "bar")
+
+        // The rest of the context is kept.
+        let flooredContextKey = AbsoluteConfigKey(
+            ["baz"],
+            context: floorContext.merging(["environment": "production"]) { $1 }
+        )
+        #expect(try ignoring.value(forKey: flooredContextKey, type: .string).value?.content.asString == "qux")
+    }
 }
