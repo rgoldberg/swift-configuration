@@ -15,7 +15,7 @@
 - ``ConfigProvider/watchSnapshotFromSnapshot(updatesHandler:)``
 - ``ConfigProvider/mapKeys(_:)``
 - ``ConfigProvider/prefixKeys(with:)``
-- ``ConfigProvider/ignoringCascadeScopeFloor()``
+- ``ConfigProvider/ignoringCascadeContext()``
 
 ### Related guides
 - <doc:Implementing-a-provider>

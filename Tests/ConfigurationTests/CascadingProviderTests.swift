@@ -26,7 +26,9 @@ struct CascadingProviderTests {
     @Test func getValuePrefersMostSpecificKey() throws {
         let provider = CascadingProvider(
             providers: [
-                InMemoryProvider(values: ["a.b.setting": "specific", "a.setting": "middle", "setting": "general"])
+                .init(
+                    InMemoryProvider(values: ["a.b.setting": "specific", "a.setting": "middle", "setting": "general"])
+                )
             ]
         )
         let result = try provider.value(forKey: ["a", "b", "setting"], type: .string)
@@ -37,7 +39,7 @@ struct CascadingProviderTests {
     @available(Configuration 1.0, *)
     @Test func getValueCascadesToLessSpecificKeys() throws {
         let provider = CascadingProvider(
-            providers: [InMemoryProvider(values: ["a.setting": "middle", "setting": "general"])]
+            providers: [.init(InMemoryProvider(values: ["a.setting": "middle", "setting": "general"]))]
         )
 
         let middleResult = try provider.value(forKey: ["a", "b", "c", "setting"], type: .string)
@@ -52,7 +54,7 @@ struct CascadingProviderTests {
     @available(Configuration 1.0, *)
     @Test func getValueOnlyRemovesInnermostScopes() throws {
         // "b.setting" is not a cascading key of "a.b.setting", whose scopes are removed from the inside out.
-        let provider = CascadingProvider(providers: [InMemoryProvider(values: ["b.setting": "unrelated"])])
+        let provider = CascadingProvider(providers: [.init(InMemoryProvider(values: ["b.setting": "unrelated"]))])
         let result = try provider.value(forKey: ["a", "b", "setting"], type: .string)
         #expect(result.value == nil)
         #expect(result.encodedKey == "a.b.setting")
@@ -62,8 +64,8 @@ struct CascadingProviderTests {
     @Test func getValueKeySpecificityOverProviderOrder() throws {
         let provider = CascadingProvider(
             providers: [
-                InMemoryProvider(name: "first", values: ["setting": "first general"]),
-                InMemoryProvider(name: "second", values: ["a.setting": "second specific"]),
+                .init(InMemoryProvider(name: "first", values: ["setting": "first general"])),
+                .init(InMemoryProvider(name: "second", values: ["a.setting": "second specific"])),
             ]
         )
         let result = try provider.value(forKey: ["a", "setting"], type: .string)
@@ -74,8 +76,8 @@ struct CascadingProviderTests {
     @Test func getValueProviderOrderWithinKey() throws {
         let provider = CascadingProvider(
             providers: [
-                InMemoryProvider(name: "first", values: ["setting": "first"]),
-                InMemoryProvider(name: "second", values: ["setting": "second"]),
+                .init(InMemoryProvider(name: "first", values: ["setting": "first"])),
+                .init(InMemoryProvider(name: "second", values: ["setting": "second"])),
             ]
         )
         let result = try provider.value(forKey: ["a", "setting"], type: .string)
@@ -86,8 +88,8 @@ struct CascadingProviderTests {
     @Test func getValueErrorHaltsCascading() throws {
         let provider = CascadingProvider(
             providers: [
-                FailingProvider(failingKey: ["a", "setting"]),
-                InMemoryProvider(values: ["setting": "unreachable"]),
+                .init(FailingProvider(failingKey: ["a", "setting"])),
+                .init(InMemoryProvider(values: ["setting": "unreachable"])),
             ]
         )
         #expect(throws: FailingProvider.TestError.self) {
@@ -111,9 +113,9 @@ struct CascadingProviderTests {
     )
     func scopeFloorLimitsCascade(scopeFloor: Int?, expected: String?) throws {
         // The only value is at a key with 1 scope, so the lookup finds it unless the floor is above 1.
-        let provider = CascadingProvider(providers: [InMemoryProvider(values: ["a.setting": "one scope"])])
+        let provider = CascadingProvider(providers: [.init(InMemoryProvider(values: ["a.setting": "one scope"]))])
         let context: [String: ConfigContextValue] =
-            scopeFloor.map { [CascadingProvider.scopeFloorContextKey: .int($0)] } ?? [:]
+            scopeFloor.map { [CascadingProvider.cascadeScopeFloorContextKey: .int($0)] } ?? [:]
         let key = AbsoluteConfigKey(["a", "b", "c", "setting"], context: context)
         #expect(try provider.value(forKey: key, type: .string).value?.content.asString == expected)
         #expect(try provider.snapshot().value(forKey: key, type: .string).value?.content.asString == expected)
@@ -121,18 +123,23 @@ struct CascadingProviderTests {
 
     @available(Configuration 1.0, *)
     @Test func scopeFloorIgnoredUnlessInteger() throws {
-        let provider = CascadingProvider(providers: [InMemoryProvider(values: ["setting": "general"])])
-        let key = AbsoluteConfigKey(["a", "setting"], context: [CascadingProvider.scopeFloorContextKey: "1"])
+        let provider = CascadingProvider(providers: [.init(InMemoryProvider(values: ["setting": "general"]))])
+        let key = AbsoluteConfigKey(["a", "setting"], context: [CascadingProvider.cascadeScopeFloorContextKey: "1"])
         #expect(try provider.value(forKey: key, type: .string).value?.content.asString == "general")
     }
 
     @available(Configuration 1.0, *)
     @Test func scopeFloorRemovedFromUpstreamContext() throws {
         let upstream = ContextRecordingProvider()
-        let provider = CascadingProvider(providers: [upstream])
+        let provider = CascadingProvider(providers: [.init(upstream)])
         let key = AbsoluteConfigKey(
             ["a", "setting"],
-            context: [CascadingProvider.scopeFloorContextKey: 1, "environment": "production"]
+            context: CascadingProvider.baseScopeContext(["tool"])
+                .merging([
+                    CascadingProvider.cascadeScopeFloorContextKey: 1,
+                    CascadingProvider.baseScopeCascadeScopeFloorContextKey: 0,
+                    "environment": "production",
+                ]) { $1 }
         )
         _ = try provider.value(forKey: key, type: .string)
         #expect(upstream.contexts.withLock { $0 } == [["environment": "production"]])
@@ -141,17 +148,17 @@ struct CascadingProviderTests {
     @available(Configuration 1.0, *)
     @Test func scopeFloorThroughReader() throws {
         let config = ConfigReader(
-            provider: CascadingProvider(providers: [InMemoryProvider(values: ["setting": "general"])])
+            provider: CascadingProvider(providers: [.init(InMemoryProvider(values: ["setting": "general"]))])
         )
         #expect(config.string(forKey: "a.setting") == "general")
-        let limitedKey = ConfigKey("a.setting", context: [CascadingProvider.scopeFloorContextKey: 1])
+        let limitedKey = ConfigKey("a.setting", context: [CascadingProvider.cascadeScopeFloorContextKey: 1])
         #expect(config.string(forKey: limitedKey) == nil)
     }
 
     @available(Configuration 1.0, *)
     @Test func scopeFloorLimitsFetch() async throws {
-        let provider = CascadingProvider(providers: [InMemoryProvider(values: ["setting": "general"])])
-        let key = AbsoluteConfigKey(["a", "b", "setting"], context: [CascadingProvider.scopeFloorContextKey: 1])
+        let provider = CascadingProvider(providers: [.init(InMemoryProvider(values: ["setting": "general"]))])
+        let key = AbsoluteConfigKey(["a", "b", "setting"], context: [CascadingProvider.cascadeScopeFloorContextKey: 1])
         let result = try await provider.fetchValue(forKey: key, type: .string)
         #expect(result.value == nil)
         #expect(result.encodedKey == "a.b.setting")
@@ -160,8 +167,8 @@ struct CascadingProviderTests {
     @available(Configuration 1.0, *)
     @Test func scopeFloorLimitsWatch() async throws {
         let upstream = MutableInMemoryProvider(initialValues: ["setting": "general"])
-        let provider = CascadingProvider(providers: [upstream])
-        let key = AbsoluteConfigKey(["a", "b", "setting"], context: [CascadingProvider.scopeFloorContextKey: 1])
+        let provider = CascadingProvider(providers: [.init(upstream)])
+        let key = AbsoluteConfigKey(["a", "b", "setting"], context: [CascadingProvider.cascadeScopeFloorContextKey: 1])
         try await withThrowingTaskGroup(of: Void.self) { group in
             let future1 = TestFuture<String?>(name: "future1")
             let future2 = TestFuture<String?>(name: "future2")
@@ -181,14 +188,146 @@ struct CascadingProviderTests {
         }
     }
 
+    @available(Configuration 1.0, *)
+    @Test func upstreamScopeFloorLimitsOnlyItsUpstream() throws {
+        let provider = CascadingProvider(
+            providers: [
+                .init(InMemoryProvider(name: "floored", values: ["setting": "floored"]), cascadeScopeFloor: 1),
+                .init(InMemoryProvider(name: "full", values: ["setting": "full"])),
+            ]
+        )
+        #expect(try provider.value(forKey: ["a", "setting"], type: .string).value?.content.asString == "full")
+    }
+
+    @available(Configuration 1.0, *)
+    @Test func contextScopeFloorOverridesUpstreamScopeFloor() throws {
+        let provider = CascadingProvider(
+            providers: [.init(InMemoryProvider(values: ["setting": "general"]), cascadeScopeFloor: .noCascading)]
+        )
+        let key = AbsoluteConfigKey(["a", "setting"], context: [CascadingProvider.cascadeScopeFloorContextKey: 0])
+        #expect(try provider.value(forKey: key, type: .string).value?.content.asString == "general")
+    }
+
+    // MARK: - Base scope
+
+    @available(Configuration 1.0, *)
+    @Test func baseScopeIsPrependedButNeverRemovedByDefault() throws {
+        let upstream = KeyRecordingProvider()
+        let provider = CascadingProvider(providers: [
+            .init(upstream, baseScope: ["tool"]), .init(KeyRecordingProvider()),
+        ])
+        _ = try provider.value(forKey: ["install", "limit"], type: .string)
+        #expect(upstream.keys.withLock { $0 } == ["tool.install.limit", "tool.limit"])
+    }
+
+    @available(Configuration 1.0, *)
+    @Test func lookupsInterleaveUpstreamsByStep() throws {
+        let recorder = KeyRecordingProvider()
+        let provider = CascadingProvider(
+            providers: [
+                .init(recorder, baseScope: ["tool"], baseScopeCascadeScopeFloor: 0),
+                .init(recorder, baseScope: ["org", "tool"], baseScopeCascadeScopeFloor: 0),
+            ]
+        )
+        _ = try provider.value(forKey: ["pager"], type: .string)
+        #expect(recorder.keys.withLock { $0 } == ["tool.pager", "org.tool.pager", "pager", "org.pager", "pager"])
+    }
+
+    @available(Configuration 1.0, *)
+    @Test(
+        arguments: [
+            (nil, ["tool.install.limit", "tool.limit"]),
+            (0, ["tool.install.limit", "tool.limit", "limit"]),
+            (1, ["tool.install.limit", "tool.limit"]),
+            (2, ["tool.install.limit"]),
+        ] as [(Int?, [String])]
+    )
+    func baseScopeCascadeScopeFloorCountsBaseScope(floor: Int?, expected: [String]) throws {
+        let recorder = KeyRecordingProvider()
+        let provider = CascadingProvider(providers: [.init(recorder, baseScope: ["tool"])])
+        let context: [String: ConfigContextValue] =
+            floor.map { [CascadingProvider.baseScopeCascadeScopeFloorContextKey: .int($0)] } ?? [:]
+        _ = try provider.value(forKey: .init(["install", "limit"], context: context), type: .string)
+        #expect(recorder.keys.withLock { $0 } == expected)
+    }
+
+    @available(Configuration 1.0, *)
+    @Test func baseScopeCascadeScopeFloorIgnoredWithoutBaseScope() throws {
+        let recorder = KeyRecordingProvider()
+        let provider = CascadingProvider(providers: [
+            .init(recorder, cascadeScopeFloor: 1, baseScopeCascadeScopeFloor: 0)
+        ])
+        _ = try provider.value(forKey: ["install", "limit"], type: .string)
+        #expect(recorder.keys.withLock { $0 } == ["install.limit"])
+    }
+
+    @available(Configuration 1.0, *)
+    @Test(
+        arguments: [
+            ([], ["pager"], ["pager"]),
+            (["git"], ["git.pager"], ["pager"]),
+        ] as [([String], [String], [String])]
+    )
+    func baseScopeContextOverridesOnlyNonEmptyBaseScopes(
+        baseScope: [String],
+        expectedScoped: [String],
+        expectedUnscoped: [String]
+    ) throws {
+        let scoped = KeyRecordingProvider()
+        let unscoped = KeyRecordingProvider()
+        let provider = CascadingProvider(providers: [.init(scoped, baseScope: ["tool"]), .init(unscoped)])
+        _ = try provider.value(
+            forKey: .init(["pager"], context: CascadingProvider.baseScopeContext(baseScope)),
+            type: .string
+        )
+        #expect(scoped.keys.withLock { $0 } == expectedScoped)
+        #expect(unscoped.keys.withLock { $0 } == expectedUnscoped)
+    }
+
+    @available(Configuration 1.0, *)
+    @Test func invalidBaseScopeContextIsIgnored() throws {
+        let recorder = KeyRecordingProvider()
+        let provider = CascadingProvider(providers: [.init(recorder, baseScope: ["tool"])])
+        // The base scope claims 2 components, but has only 1.
+        let context: [String: ConfigContextValue] = ["baseScope.count": 2, "baseScope.0": "git"]
+        _ = try provider.value(forKey: .init(["pager"], context: context), type: .string)
+        #expect(recorder.keys.withLock { $0 } == ["tool.pager"])
+    }
+
+    @available(Configuration 1.0, *)
+    @Test func baseScopeContextEntries() {
+        #expect(CascadingProvider.baseScopeContext([]) == ["baseScope.count": 0])
+        #expect(
+            CascadingProvider.baseScopeContext(["org", "tool"])
+                == ["baseScope.count": 2, "baseScope.0": "org", "baseScope.1": "tool"]
+        )
+    }
+
+    @available(Configuration 1.0, *)
+    @Test func scopeFloorStopsAtNoCascading() throws {
+        let recorder = KeyRecordingProvider()
+        let provider = CascadingProvider(providers: [
+            .init(recorder, baseScope: ["tool"], cascadeScopeFloor: .noCascading)
+        ])
+        _ = try provider.value(forKey: ["install", "limit"], type: .string)
+        #expect(recorder.keys.withLock { $0 } == ["tool.install.limit"])
+    }
+
+    @available(Configuration 1.0, *)
+    @Test func cascadeScopeFloorRawValue() {
+        #expect(CascadingProvider.CascadeScopeFloor(rawValue: 1) == 1)
+        #expect(CascadingProvider.CascadeScopeFloor(rawValue: -1) == nil)
+        #expect(CascadingProvider.CascadeScopeFloor.noCascading.rawValue == .max)
+    }
+
     // MARK: - Fetch
 
     @available(Configuration 1.0, *)
     @Test func fetchValueCascades() async throws {
         let provider = CascadingProvider(
             providers: [
-                InMemoryProvider(name: "first", values: ["setting": "first general"]),
-                InMemoryProvider(name: "second", values: ["a.setting": "second specific"]),
+                .init(InMemoryProvider(name: "first", values: ["setting": "first general"])),
+                .init(InMemoryProvider(name: "second", values: ["a.setting": "second specific"])),
             ]
         )
 
@@ -207,8 +346,8 @@ struct CascadingProviderTests {
     @Test func snapshotCascades() throws {
         let provider = CascadingProvider(
             providers: [
-                InMemoryProvider(name: "first", values: ["setting": "first general"]),
-                InMemoryProvider(name: "second", values: ["a.setting": "second specific"]),
+                .init(InMemoryProvider(name: "first", values: ["setting": "first general"])),
+                .init(InMemoryProvider(name: "second", values: ["a.setting": "second specific"])),
             ]
         )
         let snapshot = provider.snapshot()
@@ -226,7 +365,7 @@ struct CascadingProviderTests {
     @available(Configuration 1.0, *)
     @Test func watchValueCascades() async throws {
         let upstream = MutableInMemoryProvider(initialValues: ["setting": "general"])
-        let provider = CascadingProvider(providers: [upstream])
+        let provider = CascadingProvider(providers: [.init(upstream)])
         try await withThrowingTaskGroup(of: Void.self) { group in
             let future1 = TestFuture<String?>(name: "future1")
             let future2 = TestFuture<String?>(name: "future2")
@@ -249,7 +388,7 @@ struct CascadingProviderTests {
     @Test func watchValueKeySpecificityOverProviderOrder() async throws {
         let first = MutableInMemoryProvider(name: "first", initialValues: ["setting": "first general"])
         let second = MutableInMemoryProvider(name: "second", initialValues: [:])
-        let provider = CascadingProvider(providers: [first, second])
+        let provider = CascadingProvider(providers: [.init(first), .init(second)])
         try await withThrowingTaskGroup(of: Void.self) { group in
             let future1 = TestFuture<String?>(name: "future1")
             let future2 = TestFuture<String?>(name: "future2")
@@ -278,7 +417,7 @@ struct CascadingProviderTests {
     @available(Configuration 1.0, *)
     @Test func watchSnapshotCascades() async throws {
         let upstream = MutableInMemoryProvider(initialValues: ["setting": "general"])
-        let provider = CascadingProvider(providers: [upstream])
+        let provider = CascadingProvider(providers: [.init(upstream)])
         try await withThrowingTaskGroup(of: Void.self) { group in
             let future1 = TestFuture<String?>(name: "future1")
             let future2 = TestFuture<String?>(name: "future2")
@@ -308,10 +447,13 @@ struct CascadingProviderTests {
     @Test func laterProviderConsultedAfterWholeCascade() throws {
         let config = ConfigReader(
             providers: [
-                CascadingProvider(providers: [InMemoryProvider(name: "primary", values: ["setting": "primary"])]),
+                CascadingProvider(providers: [.init(InMemoryProvider(name: "primary", values: ["setting": "primary"]))]
+                ),
                 CascadingProvider(
                     providers: [
-                        InMemoryProvider(name: "later", values: ["a.setting": "later specific", "other": "later"])
+                        .init(
+                            InMemoryProvider(name: "later", values: ["a.setting": "later specific", "other": "later"])
+                        )
                     ]
                 ),
             ]
@@ -354,11 +496,7 @@ struct CascadingProviderTests {
 
         // The compat test expects no value for keys like "absent.string", which a cascade would find
         // at "string", so give every key a cascade scope floor that prevents cascading.
-        let provider = KeyMappingProvider(upstream: CascadingProvider(providers: [upstream])) { key in
-            var key = key
-            key.context[CascadingProvider.scopeFloorContextKey] = .int(.max)
-            return key
-        }
+        let provider = CascadingProvider(providers: [.init(upstream, cascadeScopeFloor: .noCascading)])
         try await ProviderCompatTest(provider: provider).runTest()
     }
 
@@ -367,7 +505,10 @@ struct CascadingProviderTests {
     @available(Configuration 1.0, *)
     @Test func providerName() {
         let provider = CascadingProvider(
-            providers: [InMemoryProvider(name: "first", values: [:]), InMemoryProvider(name: "second", values: [:])]
+            providers: [
+                .init(InMemoryProvider(name: "first", values: [:])),
+                .init(InMemoryProvider(name: "second", values: [:])),
+            ]
         )
         #expect(
             provider.providerName == "CascadingProvider[providers: InMemoryProvider[first], InMemoryProvider[second]]"
@@ -376,8 +517,47 @@ struct CascadingProviderTests {
 
     @available(Configuration 1.0, *)
     @Test func description() {
-        let provider = CascadingProvider(providers: [InMemoryProvider(name: "first", values: [:])])
+        let provider = CascadingProvider(providers: [.init(InMemoryProvider(name: "first", values: [:]))])
         #expect(provider.description == "CascadingProvider[providers: InMemoryProvider[first, 0 values]]")
+    }
+}
+
+/// An upstream provider that records every key that it is asked for, in dot notation, and has no values.
+@available(Configuration 1.0, *)
+private final class KeyRecordingProvider: ConfigProvider {
+    /// The keys looked up so far, in lookup order.
+    let keys: Mutex<[String]> = .init([])
+
+    var providerName: String { "KeyRecordingProvider" }
+
+    func value(forKey key: AbsoluteConfigKey, type: ConfigType) throws -> LookupResult {
+        let encodedKey = key.components.joined(separator: ".")
+        keys.withLock { $0.append(encodedKey) }
+        return .init(encodedKey: encodedKey, value: nil)
+    }
+
+    func fetchValue(forKey key: AbsoluteConfigKey, type: ConfigType) async throws -> LookupResult {
+        try value(forKey: key, type: type)
+    }
+
+    func watchValue<Return: ~Copyable>(
+        forKey key: AbsoluteConfigKey,
+        type: ConfigType,
+        updatesHandler: (
+            _ updates: ConfigUpdatesAsyncSequence<Result<LookupResult, any Error>, Never>
+        ) async throws -> Return
+    ) async throws -> Return {
+        try await watchValueFromValue(forKey: key, type: type, updatesHandler: updatesHandler)
+    }
+
+    func snapshot() -> any ConfigSnapshot {
+        InMemoryProvider(values: [:]).snapshot()
+    }
+
+    func watchSnapshot<Return: ~Copyable>(
+        updatesHandler: (_ updates: ConfigUpdatesAsyncSequence<any ConfigSnapshot, Never>) async throws -> Return
+    ) async throws -> Return {
+        try await watchSnapshotFromSnapshot(updatesHandler: updatesHandler)
     }
 }
 
